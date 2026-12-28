@@ -5,7 +5,7 @@
 // Settings → Webhooks → URL https://cafeatonce.com/.netlify/functions/razorpay-webhook,
 // events "payment.captured" and "order.paid", and the same secret as RAZORPAY_WEBHOOK_SECRET.
 
-import { getDb } from '../lib/db.mjs';
+import { getDbOrNull } from '../lib/db.mjs';
 import { CheckoutError, completeCheckout } from '../lib/checkout.mjs';
 import { isValidWebhookSignature } from '../lib/razorpay.mjs';
 
@@ -33,11 +33,16 @@ export const handler = async (event) => {
   }
 
   try {
-    const { order, created } = await completeCheckout(await getDb(), {
+    const { order, created, saved } = await completeCheckout(getDbOrNull(), {
       razorpayOrderId: payment.order_id,
       paymentId: payment.id,
       payment,
     });
+    if (!saved) {
+      // Emails have gone out; ask Razorpay to retry so the order reaches the database.
+      console.error('razorpay-webhook:', order.id, 'emailed but not saved (database down), Razorpay will retry');
+      return { statusCode: 503, body: 'Order emailed, database unavailable; please retry' };
+    }
     console.log('razorpay-webhook:', payload.event, order.id, created ? 'saved' : 'already saved');
     return ok({ orderId: order.id, created });
   } catch (err) {
