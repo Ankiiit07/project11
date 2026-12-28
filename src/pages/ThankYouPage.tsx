@@ -67,12 +67,7 @@ const ThankYouPage: React.FC = () => {
       const fromCheckout: Order | undefined = location.state?.orderDetails;
       let details: OrderDetails | null = fromCheckout?.customer ? toOrderDetails(fromCheckout) : null;
 
-      // 2. Fallback to localStorage
-      if (!details) {
-        details = JSON.parse(localStorage.getItem("codOrderDetails") || "null");
-      }
-
-      // 3. Page reloaded: fetch it (works for the signed-in owner of the order)
+      // 2. Page reloaded: fetch it (works for the signed-in owner of the order)
       if (!details && ready) {
         const orderId = new URLSearchParams(location.search).get("orderId");
         if (orderId) {
@@ -224,9 +219,7 @@ const ThankYouPage: React.FC = () => {
   <div>
     <p className="font-medium text-gray-900">Payment Method</p>
     <p className="text-gray-600">
-  {orderDetails.paymentMethod === "razorpay"
-    ? "Razorpay (Paid Online)"
-    : "Cash on Delivery (COD)"}
+  {orderDetails.paymentMethod === "cod" ? "Cash on Delivery" : "Paid online (Razorpay)"}
 </p>
   </div>
 </div>

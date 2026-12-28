@@ -1,7 +1,6 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Loader2, Coffee, ShoppingCart, CreditCard, Truck, CheckCircle } from './icons';
-import { useRazorpay } from '../hooks/useRazorpay';
+import { Loader2, Coffee, ShoppingCart, CreditCard, CheckCircle } from './icons';
 
 // Enhanced loading spinner component
 export const LoadingSpinner: React.FC<{
@@ -400,10 +399,10 @@ export const StepProgress: React.FC<{
   currentStep: number;
   className?: string;
 }> = ({ steps, currentStep, className = '' }) => (
-  <div className={`flex items-center justify-between ${className}`}>
+  <div className={`flex items-start ${className}`}>
     {steps.map((step, index) => (
-      <div key={index} className="flex items-center">
-        <div className="flex flex-col items-center">
+      <div key={index} className={`flex items-start min-w-0 ${index < steps.length - 1 ? 'flex-1' : ''}`}>
+        <div className="flex flex-col items-center shrink-0">
           <motion.div
             className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium ${
  index <= currentStep
@@ -421,13 +420,13 @@ export const StepProgress: React.FC<{
               index + 1
             )}
           </motion.div>
-          <span className="text-xs text-gray-600 mt-1 text-center max-w-20">
+          <span className="text-[11px] sm:text-xs leading-tight text-gray-600 mt-1 text-center w-14 sm:w-20">
             {step}
           </span>
         </div>
         {index < steps.length - 1 && (
           <div
-            className={`w-16 h-0.5 mx-2 ${
+            className={`flex-1 min-w-2 h-0.5 mt-4 mx-1 sm:mx-2 ${
  index < currentStep ? 'bg-primary' : 'bg-gray-200'
  }`}
           />

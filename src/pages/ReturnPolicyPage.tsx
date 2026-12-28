@@ -213,10 +213,6 @@ const ReturnPolicyPage: React.FC = () => {
               </div>
               <div className="flex items-center">
                 <CheckCircle className="h-5 w-5 text-green-500 mr-3" />
-                <span>COD orders: Refunded via bank transfer or UPI within 5-7 business days</span>
-              </div>
-              <div className="flex items-center">
-                <CheckCircle className="h-5 w-5 text-green-500 mr-3" />
                 <span>Store credit: Available immediately for future purchases</span>
               </div>
               <div className="flex items-center">

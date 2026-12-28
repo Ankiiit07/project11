@@ -38,7 +38,6 @@ const ShippingPolicyPage = lazyPage(() => import('./pages/ShippingPolicyPage'));
 const ReturnPolicyPage = lazyPage(() => import('./pages/ReturnPolicyPage'));
 const TermsConditionsPage = lazyPage(() => import('./pages/TermsConditionsPage'));
 const PrivacyPolicyPage = lazyPage(() => import('./pages/PrivacyPolicyPage'));
-const RazorpayTestPage = lazyPage(() => import('./pages/RazorpayTestPage'));
 const OrdersPage = lazyPage(() => import('./pages/OrdersPage'));
 const OrderDetailsPage = lazyPage(() => import('./pages/OrderDetailsPage'));
 const OrderTrackingPage = lazyPage(() => import('./pages/OrderTrackingPage'));
@@ -110,7 +109,6 @@ function App() {
                   <Route path="/return-policy" element={<ReturnPolicyPage />} />
                   <Route path="/terms-conditions" element={<TermsConditionsPage />} />
                   <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
-                  <Route path="/razorpay-test" element={<RazorpayTestPage />} />
                   <Route path="/orders" element={<OrdersPage />} />
                   <Route path="/track" element={<OrderTrackingPage />} />
                   <Route path="/track/:awb" element={<OrderTrackingPage />} />

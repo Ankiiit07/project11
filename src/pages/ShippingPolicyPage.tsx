@@ -247,7 +247,7 @@ const ShippingPolicyPage: React.FC = () => {
               </div>
               <div className="flex items-center">
                 <Info className="h-5 w-5 text-blue-500 mr-3" />
-                <span>COD orders have an additional ₹25 charge</span>
+                <span>All orders are prepaid online (UPI, cards, net banking, wallets)</span>
               </div>
               <div className="flex items-center">
                 <Info className="h-5 w-5 text-blue-500 mr-3" />

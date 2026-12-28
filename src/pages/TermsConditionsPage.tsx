@@ -38,7 +38,7 @@ const TermsConditionsPage: React.FC = () => {
     },
     {
       title: "Pricing and Payment",
-      content: `All prices are in Indian Rupees (INR) and are inclusive of applicable taxes. We reserve the right to modify prices at any time. Payment must be made at the time of ordering. We accept various payment methods including credit/debit cards, UPI, net banking, and cash on delivery. All payments are processed securely through our payment partners.`,
+      content: `All prices are in Indian Rupees (INR) and are inclusive of applicable taxes. We reserve the right to modify prices at any time. Payment must be made at the time of ordering. We accept various payment methods including credit/debit cards, UPI, net banking and wallets. Cash on delivery is not available at the moment. All payments are processed securely through our payment partners.`,
       icon: CreditCard
     },
     {
