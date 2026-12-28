@@ -46,6 +46,21 @@ async function api(path, { method = 'GET', body } = {}) {
 export const createRazorpayOrder = ({ amount, receipt, notes }) =>
   api('/orders', { method: 'POST', body: { amount, currency: 'INR', receipt, notes, payment_capture: 1 } });
 
+/** Checks the API keys with a harmless read. Returns { ok, status, reason }. */
+export async function checkRazorpayKeys() {
+  try {
+    await api('/orders?count=1');
+    return { ok: true, mode: keyId().startsWith('rzp_live_') ? 'live' : 'test' };
+  } catch (err) {
+    const status = Number((err.message.match(/\((\d{3})\)/) || [])[1]) || null;
+    const reason =
+      status === 401 ? 'key ID and secret do not match (check both are from the same mode, live or test)'
+      : !keyId() || !process.env.RAZORPAY_SECRET ? 'keys are not set'
+      : err.message.replace(/rzp_[a-z]+_[A-Za-z0-9]+/g, 'rzp_…');
+    return { ok: false, status, reason, keyMode: keyId().startsWith('rzp_live_') ? 'live' : keyId() ? 'test' : 'missing' };
+  }
+}
+
 export const fetchRazorpayOrder = (orderId) => api(`/orders/${encodeURIComponent(orderId)}`);
 
 export const fetchRazorpayPayment = (paymentId) => api(`/payments/${encodeURIComponent(paymentId)}`);

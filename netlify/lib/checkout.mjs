@@ -70,7 +70,7 @@ export function toNotes({ orderId, customer, quote, userId }) {
   }
   if (chunks.length > ITEM_KEYS.length) return { orderId, email: customer.email }; // too big: database copy only
   const c = customer;
-  return {
+  const notes = {
     orderId,
     email: c.email,
     fn: c.firstName,
@@ -86,6 +86,8 @@ export function toNotes({ orderId, customer, quote, userId }) {
     sm: quote.shippingMethod,
     uid: userId || '',
   };
+  // Razorpay may refuse empty values, so leave unused fields out.
+  return Object.fromEntries(Object.entries(notes).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)]));
 }
 
 /** Rebuilds a checkout from a Razorpay order's notes, re-pricing it from the catalogue. Null if it can't. */
