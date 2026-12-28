@@ -43,3 +43,21 @@ export async function getDb() {
   await indexesReady;
   return db;
 }
+
+/** The database, or null when it can't be reached (the error is logged). For code that can carry on without it. */
+export const getDbOrNull = () =>
+  getDb().catch((err) => {
+    console.error('db: unavailable, continuing without it:', err.message);
+    return null;
+  });
+
+/** A short, secret-free reason for a database failure, for the health check and logs. */
+export function describeDbError(err) {
+  const m = `${err?.name || ''} ${err?.message || ''}`;
+  if (/MONGODB_URI is not set/.test(m)) return 'MONGODB_URI is not set in Netlify';
+  if (/bad auth|Authentication failed|auth.*failed/i.test(m)) return 'wrong database username or password in MONGODB_URI';
+  if (/ENOTFOUND|querySrv|EREFUSED|getaddrinfo/i.test(m)) return 'cluster address not found: the cluster was deleted or MONGODB_URI is wrong';
+  if (/whitelist|not allowed|IP address/i.test(m)) return 'Atlas Network Access does not allow Netlify (add 0.0.0.0/0)';
+  if (/timed out|Server selection|ETIMEDOUT|ECONNRESET/i.test(m)) return 'timed out: the cluster is paused, or Atlas Network Access blocks Netlify';
+  return err?.name || 'unknown database error';
+}

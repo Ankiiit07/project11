@@ -39,7 +39,7 @@ const orders = {
   },
 };
 mock.module(new URL('../netlify/lib/db.mjs', import.meta.url).href, {
-  namedExports: { getDb: async () => ({ collection: () => orders }) },
+  namedExports: { getDb: async () => ({ collection: () => orders }), getDbOrNull: async () => ({ collection: () => orders }) },
 });
 // "Bearer admin" is the store owner, "Bearer shopper" a customer, anything else signed out.
 mock.module(new URL('../netlify/lib/auth.mjs', import.meta.url).href, {

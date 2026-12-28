@@ -8,7 +8,7 @@
 // The cart, prices and address come from the checkout saved by create-order, never
 // from this request. Env vars: MONGODB_URI, RAZORPAY_SECRET, FIREBASE_PROJECT_ID.
 
-import { getDb } from '../lib/db.mjs';
+import { getDb, getDbOrNull } from '../lib/db.mjs';
 import { getAuthUser } from '../lib/auth.mjs';
 import { isValidSignature } from '../lib/razorpay.mjs';
 import { CheckoutError, completeCheckout } from '../lib/checkout.mjs';
@@ -31,7 +31,9 @@ async function createOrder(event) {
   }
 
   try {
-    const { order, created } = await completeCheckout(await getDb(), {
+    // If the database is down the order is still confirmed (and emailed); the
+    // Razorpay webhook keeps retrying until it is saved.
+    const { order, created } = await completeCheckout(getDbOrNull(), {
       razorpayOrderId: razorpay_order_id,
       paymentId: razorpay_payment_id,
     });

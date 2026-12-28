@@ -46,6 +46,8 @@ async function api(path, { method = 'GET', body } = {}) {
 export const createRazorpayOrder = ({ amount, receipt, notes }) =>
   api('/orders', { method: 'POST', body: { amount, currency: 'INR', receipt, notes, payment_capture: 1 } });
 
+export const fetchRazorpayOrder = (orderId) => api(`/orders/${encodeURIComponent(orderId)}`);
+
 export const fetchRazorpayPayment = (paymentId) => api(`/payments/${encodeURIComponent(paymentId)}`);
 
 /** Captures an authorized payment so it isn't auto-refunded. */

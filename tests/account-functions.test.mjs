@@ -66,7 +66,15 @@ const coll = (name) => (collections[name] ||= (() => {
     },
   };
 })());
-mock.module(new URL('../netlify/lib/db.mjs', import.meta.url).href, { namedExports: { getDb: async () => ({ collection: coll }) } });
+// dbDown simulates MongoDB being unreachable.
+const dbState = { down: false };
+const fakeDb = async () => {
+  if (dbState.down) throw new Error('Server selection timed out after 5000 ms');
+  return { collection: coll };
+};
+mock.module(new URL('../netlify/lib/db.mjs', import.meta.url).href, {
+  namedExports: { getDb: fakeDb, getDbOrNull: () => fakeDb().catch(() => null), describeDbError: (e) => e.message },
+});
 
 // ---- Firebase-like tokens signed with a local key, served through a mocked JWKS fetch ----
 process.env.FIREBASE_PROJECT_ID = 'cafe-test';
@@ -92,6 +100,8 @@ globalThis.fetch = async (url, init = {}) => {
     rzp.orders[id] = body;
     return json({ id, amount: body.amount, receipt: body.receipt });
   }
+  const getOrder = u.match(/\/v1\/orders\/([^/]+)$/);
+  if (getOrder) return rzp.orders[getOrder[1]] ? json({ id: getOrder[1], ...rzp.orders[getOrder[1]] }) : json({ error: { description: 'not found' } }, 404);
   const capture = u.match(/\/v1\/payments\/([^/]+)\/capture$/);
   if (capture) {
     rzp.captured.push(capture[1]);
@@ -449,4 +459,64 @@ test('webhook: saves the order when the customer closed the tab, and only once',
   // events we don't handle, and payments we never started, are acknowledged without saving
   assert.match((await hook({ event: 'refund.created', payload: {} })).body, /ignored/);
   assert.match((await hook({ event: 'payment.captured', payload: { payment: { entity: { id: 'p', order_id: 'order_unknown', amount: 1 } } } })).body, /unknown order/);
+});
+
+test('database down: customers can still pay, both emails go out with the address, the webhook saves it later', async () => {
+  process.env.RESEND_API_KEY = 'test';
+  process.env.ADMIN_ORDER_EMAIL = 'orders@cafe.com';
+  rzp.emails.length = 0;
+  dbState.down = true;
+  try {
+    rzp.next = 'order_dbdown';
+    const started = await call(createOrder, 'POST', { body: cart('down@x.com', { customer: { ...customer('down@x.com'), address: 'Flat 4, Bhagwanpur, Bairia West' } }) });
+    assert.equal(started.status, 201, JSON.stringify(started));
+    assert.equal(started.amount, 41820);
+    const notes = rzp.orders.order_dbdown.notes;
+    assert.equal(notes.orderId, started.orderId);
+    assert.equal(notes.a1, 'Flat 4, Bhagwanpur, Bairia West');
+    assert.equal(notes.i1, 'latte-concentrate*2*1');
+    assert.equal(coll('checkouts').docs.some((d) => d.razorpayOrderId === 'order_dbdown'), false);
+
+    rzp.payments.pay_down = { id: 'pay_down', order_id: 'order_dbdown', amount: 41820, status: 'captured' };
+    const proof = { razorpay_order_id: 'order_dbdown', razorpay_payment_id: 'pay_down', razorpay_signature: sig('order_dbdown', 'pay_down') };
+    const confirmed = await call(orders, 'POST', { body: proof });
+    assert.equal(confirmed.status, 201);
+    assert.equal(confirmed.order.id, started.orderId);
+    assert.equal(confirmed.order.customer.address, 'Flat 4, Bhagwanpur, Bairia West');
+    assert.equal(confirmed.order.total, 418.2);
+    const admin = rzp.emails.find((e) => e.key === `admin-new-order/${started.orderId}`);
+    assert.match(admin.text, /Bhagwanpur/);
+    assert.ok(rzp.emails.some((e) => e.key === `order-confirmation/${started.orderId}`));
+
+    // webhook while the database is still down: asks Razorpay to retry
+    const event = { event: 'payment.captured', payload: { payment: { entity: rzp.payments.pay_down } } };
+    assert.equal((await hook(event)).statusCode, 503);
+    assert.equal(coll('orders').docs.some((d) => d.id === started.orderId), false);
+
+    // database back: the retry saves the order, once, from the Razorpay notes
+    dbState.down = false;
+    const retry = await hook(event);
+    assert.equal(retry.statusCode, 200);
+    const saved = coll('orders').docs.filter((d) => d.id === started.orderId);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].customer.phone, '9999999999');
+    assert.equal(saved[0].payment.paymentId, 'pay_down');
+    assert.equal(JSON.parse((await hook(event)).body).created, false);
+  } finally {
+    dbState.down = false;
+    delete process.env.RESEND_API_KEY;
+    delete process.env.ADMIN_ORDER_EMAIL;
+  }
+});
+
+test('database down: a Razorpay order without our notes is never turned into an order', async () => {
+  dbState.down = true;
+  try {
+    rzp.orders.order_foreign = { amount: 100, notes: {} };
+    rzp.payments.pay_foreign = { id: 'pay_foreign', order_id: 'order_foreign', amount: 100, status: 'captured' };
+    const r = await call(orders, 'POST', { body: { razorpay_order_id: 'order_foreign', razorpay_payment_id: 'pay_foreign', razorpay_signature: sig('order_foreign', 'pay_foreign') } });
+    assert.equal(r.status, 404);
+  } finally {
+    dbState.down = false;
+  }
 });
