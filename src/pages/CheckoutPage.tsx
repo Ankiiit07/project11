@@ -16,34 +16,22 @@ import {
 } from "../components/icons";
 import { useCart } from "../context/CartContextOptimized";
 import { useUser } from "../context/UserContext";
-import PaymentOptions from "../components/PaymentOptions";
-import { RazorpayResponse } from "../types/razorpay";
-import { useOrders, type Order } from "../hooks/useOrders";
 import { useNotification } from "../components/NotificationSystem";
-import {
-  LoadingSpinner,
-  StepProgress,
-  ProgressBar,
-  LoadingOverlay,
-} from "../components/LoadingSystem";
+import { StepProgress, ProgressBar, LoadingOverlay } from "../components/LoadingSystem";
 import PaymentButton from "../components/PaymentButton";
-import { 
-  calculateShipping, 
-  formatWeight, 
+import { useRazorpayCheckout } from "../hooks/useRazorpay";
+import { getProductById } from "../data/products";
+import { DISCOUNT_CODES, normalizeDiscountCode, priceCart } from "../utils/pricing";
+import {
+  calculateShipping,
+  formatWeight,
   DEFAULT_SHIPPING_RATES,
   getShippingOptions,
   getDeliveryEstimate,
   isValidPincode,
   getDeliveryZone,
   ShippingMethod,
-  ShippingOption,
 } from "../utils/shippingCalculator";
-import { 
-  createShiprocketOrder, 
-  calculateShippingWeight, 
-  formatOrderDate 
-} from "../services/shiprocketService";
-import { sendOrderConfirmationEmail } from "../services/emailService";
 
 const CheckoutPage: React.FC = () => {
   // Scroll to top when component mounts
@@ -54,8 +42,8 @@ const CheckoutPage: React.FC = () => {
   const { state: cartState, dispatch: cartDispatch } = useCart();
   const { user, updateProfile } = useUser();
   const navigate = useNavigate();
-  const { createOrder } = useOrders();
   const notification = useNotification();
+  const { pay, step: paymentStep, error: paymentError, clearError } = useRazorpayCheckout();
 
   const [formData, setFormData] = useState({
     email: user?.email || "",
@@ -70,12 +58,6 @@ const CheckoutPage: React.FC = () => {
   });
 
   const [isFormValid, setIsFormValid] = useState(false);
-  const [paymentSuccess, setPaymentSuccess] = useState(false);
-  const [orderDetails, setOrderDetails] = useState<any>(null);
-  const [paymentMethod, setPaymentMethod] = useState<"online" | "cod">(
-    "online"
-  );
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const [selectedShippingMethod, setSelectedShippingMethod] = useState<ShippingMethod>('standard');
   const [deliveryEstimate, setDeliveryEstimate] = useState<string>('');
@@ -85,17 +67,10 @@ const CheckoutPage: React.FC = () => {
   const [appliedDiscount, setAppliedDiscount] = useState<{code: string, percentage: number} | null>(null);
   const [discountError, setDiscountError] = useState('');
 
-  // Valid discount codes
-  const VALID_DISCOUNT_CODES = {
-    'WELCOME10': { percentage: 10, description: 'Welcome offer - 10% off' },
-    'SAVE10': { percentage: 10, description: 'Save 10% on your order' },
-    'FIRST10': { percentage: 10, description: 'First order discount - 10% off' },
-  };
-
   // Calculate base shipping based on weight
   const shippingResult = useMemo(() => calculateShipping(
     cartState.items.map(item => ({
-      weight: item.weight || 100,
+      weight: getProductById(item.id)?.weight ?? item.weight ?? 100,
       quantity: item.quantity,
       price: item.price,
     })),
@@ -169,148 +144,49 @@ const CheckoutPage: React.FC = () => {
     });
   }, [user]);
 
-  const handlePaymentSuccess = async (response: RazorpayResponse) => {
-  console.log("🔥 Payment success raw response:", response);
-  setIsSubmitting(true);
-  setCurrentStep(3);
+  // The same pricing the server charges. Before a valid PIN code is entered, price
+  // standard delivery for the rest of India.
+  const quoteResult = useMemo(() => {
+    try {
+      const quote = priceCart(
+        cartState.items.map((i) => ({ id: i.id, quantity: i.quantity, type: i.type })),
+        {
+          discountCode: appliedDiscount?.code,
+          shippingMethod: selectedShippingMethod,
+          pincode: isValidPincode(formData.zipCode) ? formData.zipCode : "999999",
+        }
+      );
+      return { quote, error: "" };
+    } catch (err) {
+      return { quote: null, error: err instanceof Error ? err.message : "Could not price your cart" };
+    }
+  }, [cartState.items, appliedDiscount, selectedShippingMethod, formData.zipCode]);
+  const quote = quoteResult.quote;
 
-  try {
-    const orderRequest = {
-      razorpay_order_id: response.razorpay_order_id,
-      razorpay_payment_id: response.razorpay_payment_id,
-      razorpay_signature: response.razorpay_signature,
-      customer: {
-        email: formData.email,
-        firstName: formData.firstName,
-        lastName: formData.lastName,
-        phone: formData.phone,
-        address: formData.address,
-        city: formData.city,
-        state: formData.state,
-        zipCode: formData.zipCode,
-        country: formData.country,
-      },
-      items: cartState.items.map((item) => ({
-        id: item.id,
-        name: item.name,
-        image: item.image,
-        quantity: item.quantity,
-        price: item.price,
-        type: item.type,
-      })),
-      subtotal: cartState.total,
-      discount: discountAmount,
+  const handlePay = async () => {
+    clearError();
+    setCurrentStep(2);
+    const order = await pay({
+      items: cartState.items.map((i) => ({ id: i.id, quantity: i.quantity, type: i.type })),
       discountCode: appliedDiscount?.code,
-      shipping,
       shippingMethod: selectedShippingMethod,
-      tax,
-    };
-
-    // The payment has already gone through, so never stop here: if saving the order
-    // fails, carry on (confirmation email, Shiprocket, thank-you page) using the
-    // Razorpay payment ID as the reference, and the store alert still reaches you.
-    let newOrder: Order;
-    try {
-      newOrder = await createOrder(orderRequest);
-    } catch (saveError) {
-      console.error("❌ Could not save order, continuing with payment reference:", saveError);
-      newOrder = {
-        ...orderRequest,
-        id: response.razorpay_payment_id,
-        status: "placed",
-        total: cartState.total - discountAmount + shipping + tax,
-        payment: { method: "razorpay", paymentId: response.razorpay_payment_id, status: "captured" },
-        createdAt: new Date().toISOString(),
-      };
+      customer: {
+        email: formData.email.trim(),
+        firstName: formData.firstName.trim(),
+        lastName: formData.lastName.trim(),
+        phone: formData.phone.trim(),
+        address: formData.address.trim(),
+        city: formData.city.trim(),
+        state: formData.state.trim(),
+        zipCode: formData.zipCode.trim(),
+      },
+    });
+    if (!order) {
+      setCurrentStep(1);
+      return;
     }
 
-    setOrderDetails(newOrder);
-    setPaymentSuccess(true);
-
-    // Create order in Shiprocket for shipping
-    let shiprocketResult = { awb_code: undefined, courier_name: undefined, estimated_delivery: undefined };
-    try {
-      const shiprocketOrderData = {
-        order_id: newOrder.id,
-        order_date: formatOrderDate(new Date()),
-        customer_name: `${formData.firstName} ${formData.lastName}`,
-        customer_email: formData.email,
-        customer_phone: formData.phone,
-        customer_address: formData.address,
-        customer_city: formData.city,
-        customer_state: formData.state,
-        customer_pincode: formData.zipCode,
-        customer_country: "India",
-        items: cartState.items.map(item => ({
-          id: item.id,
-          name: item.name,
-          sku: `CAO-${item.id}`,
-          quantity: item.quantity,
-          price: item.price,
-        })),
-        payment_method: 'prepaid' as const,
-        sub_total: cartState.total,
-        shipping_charges: shipping,
-        weight: calculateShippingWeight(cartState.items),
-      };
-
-      console.log("📦 Creating Shiprocket order:", shiprocketOrderData);
-      shiprocketResult = await createShiprocketOrder(shiprocketOrderData);
-      
-      if (shiprocketResult.success) {
-        console.log("✅ Shiprocket order created:", shiprocketResult);
-        notification.success(`Order shipped via ${shiprocketResult.courier_name || 'courier'}. AWB: ${shiprocketResult.awb_code || 'Pending'}`);
-      } else {
-        console.warn("⚠️ Shiprocket order creation failed:", shiprocketResult);
-        // Don't fail the main order - shipping will be handled manually
-      }
-    } catch (shiprocketError) {
-      console.error("❌ Shiprocket integration error:", shiprocketError);
-      // Don't fail the main order - shipping will be handled manually
-    }
-
-    // Send order confirmation email via new email service
-    try {
-      const emailResult = await sendOrderConfirmationEmail({
-        razorpay_order_id: response.razorpay_order_id,
-        razorpay_payment_id: response.razorpay_payment_id,
-        razorpay_signature: response.razorpay_signature,
-        orderId: newOrder.id,
-        customer: {
-          firstName: formData.firstName,
-          lastName: formData.lastName,
-          email: formData.email,
-          phone: formData.phone,
-          address: formData.address,
-          city: formData.city,
-          state: formData.state,
-          zipCode: formData.zipCode,
-        },
-        items: cartState.items.map((item) => ({
-          name: item.name,
-          quantity: item.quantity,
-          price: item.price,
-          type: item.type,
-        })),
-        subtotal: cartState.total,
-        discount: discountAmount,
-        shipping,
-        tax,
-        awbCode: shiprocketResult.awb_code,
-        courierName: shiprocketResult.courier_name,
-        estimatedDelivery: shiprocketResult.estimated_delivery || deliveryEstimate.replace('Delivery by ', '').replace('Delivery between ', ''),
-      });
-
-      if (emailResult.success) {
-        console.log("📧 Order confirmation email sent:", emailResult);
-      } else {
-        console.warn("⚠️ Email notification failed:", emailResult);
-      }
-    } catch (emailError) {
-      console.error("❌ Email service error:", emailError);
-      // Don't fail the main order - email is non-critical
-    }
-
+    setCurrentStep(3);
     // Save these details to the customer's account for next time (no-op for guests).
     updateProfile({
       name: user?.name || `${formData.firstName} ${formData.lastName}`.trim(),
@@ -320,52 +196,12 @@ const CheckoutPage: React.FC = () => {
         city: formData.city,
         state: formData.state,
         zipCode: formData.zipCode,
-        country: formData.country,
+        country: "IN",
       },
     }).catch((err) => console.warn("Could not save profile:", err));
 
-    setTimeout(() => {
-      cartDispatch({ type: "CLEAR_CART" });
-      navigate(`/thank-you?orderId=${newOrder.id}`, {
-        state: { orderDetails: newOrder },
-      });
-    }, 3000);
-
-  } catch (error) {
-    console.error("❌ Full error object:", error);
-    notification.error(
-      error instanceof Error ? error.message : "Order creation failed"
-    );
-    handlePaymentError(
-      error instanceof Error ? error : new Error("Order creation failed")
-    );
-  }
-};
-
-  const handlePaymentError = (error: Error) => {
-    console.error("❌ Payment error in checkout:", error);
-
-    // Show user-friendly error message
-    let userMessage = "Payment failed. Please try again.";
-
-    if (error.message.includes("Razorpay SDK not loaded")) {
-      userMessage =
-        "Payment system is not available. Please check your internet connection and try again.";
-    } else if (error.message.includes("cancelled")) {
-      userMessage = "Payment was cancelled. You can try again anytime.";
-    } else if (error.message.includes("verification failed")) {
-      userMessage =
-        "Payment verification failed. Please contact support if the amount was deducted.";
-    } else if (error.message.includes("Invalid amount")) {
-      userMessage =
-        "Invalid payment amount. Please refresh the page and try again.";
-    }
-
-    notification.error(userMessage);
-  };
-
-  const calculateTax = () => {
-    return 0; // GST removed as per user request
+    cartDispatch({ type: "CLEAR_CART" });
+    navigate(`/thank-you?orderId=${order.id}`, { state: { orderDetails: order } });
   };
 
   // Apply discount code
@@ -376,11 +212,11 @@ const CheckoutPage: React.FC = () => {
       return;
     }
 
-    if (VALID_DISCOUNT_CODES[code as keyof typeof VALID_DISCOUNT_CODES]) {
-      const discount = VALID_DISCOUNT_CODES[code as keyof typeof VALID_DISCOUNT_CODES];
-      setAppliedDiscount({ code, percentage: discount.percentage });
+    if (normalizeDiscountCode(code)) {
+      const percentage = DISCOUNT_CODES[code];
+      setAppliedDiscount({ code, percentage });
       setDiscountError('');
-      notification.success(`Discount code "${code}" applied! ${discount.percentage}% off`);
+      notification.success(`Discount code "${code}" applied! ${percentage}% off`);
     } else {
       setDiscountError('Invalid discount code');
       setAppliedDiscount(null);
@@ -394,25 +230,9 @@ const CheckoutPage: React.FC = () => {
     setDiscountError('');
   };
 
-  // Calculate discount amount (only on cart subtotal, not shipping)
-  const calculateDiscountAmount = () => {
-    if (!appliedDiscount) return 0;
-    return (cartState.total * appliedDiscount.percentage) / 100;
-  };
-
-  const discountAmount = calculateDiscountAmount();
-
-  // Get shipping charge based on selected method
-  const getShippingCharge = () => {
-    if (selectedShippingOption) {
-      return selectedShippingOption.charge;
-    }
-    return shippingResult.shippingCharge;
-  };
-
-  const shipping = getShippingCharge();
-  const tax = calculateTax();
-  const finalTotal = (cartState.total || 0) - discountAmount + tax + shipping;
+  const discountAmount = quote?.discount ?? 0;
+  const shipping = quote?.shipping ?? shippingResult.shippingCharge;
+  const finalTotal = quote?.total ?? 0;
 
   if (cartState.items.length === 0) {
     return (
@@ -439,7 +259,7 @@ const CheckoutPage: React.FC = () => {
   }
 
   return (
-    <LoadingOverlay loading={isSubmitting} message="Processing your order...">
+    <LoadingOverlay loading={paymentStep === "confirming"} message="Confirming your payment...">
       <div className="min-h-screen bg-cream py-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           {/* Header */}
@@ -638,19 +458,15 @@ const CheckoutPage: React.FC = () => {
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-2">
-                        Country *
+                        Country
                       </label>
-                      <select
-                        name="country"
-                        value={formData.country}
-                        onChange={handleInputChange}
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"
-                      >
-                        <option value="IN">India</option>
-                        <option value="US">United States</option>
-                        <option value="CA">Canada</option>
-                        <option value="UK">United Kingdom</option>
-                      </select>
+                      <input
+                        type="text"
+                        value="India"
+                        readOnly
+                        aria-label="Country"
+                        className="w-full px-4 py-3 border border-gray-200 rounded-lg bg-gray-50 text-gray-600"
+                      />
                     </div>
                   </div>
                 </div>
@@ -763,18 +579,11 @@ const CheckoutPage: React.FC = () => {
                           Qty: {item.quantity}
                         </p>
                         {item.type === "subscription" && (
-                          <p className="text-xs text-primary font-medium">
-                            Subscription (15% off)
-                          </p>
+                          <p className="text-xs text-primary font-medium">Subscription</p>
                         )}
                       </div>
                       <span className="font-semibold text-gray-900">
-                        ₹
-                        {(
-                          (item.type === "subscription"
-                            ? item.price * 0.85
-                            : item.price) * item.quantity
-                        ).toFixed(2)}
+                        ₹{(item.price * item.quantity).toFixed(2)}
                       </span>
                     </div>
                   ))}
@@ -787,36 +596,11 @@ const CheckoutPage: React.FC = () => {
                       Subtotal ({cartState.itemCount} items)
                     </span>
                     <span>
-                      ₹
-                      {cartState.items
-                        .reduce(
-                          (sum, item) => sum + item.price * item.quantity,
-                          0
-                        )
-                        .toFixed(2)}
+                      ₹{(quote?.subtotal ?? cartState.total).toFixed(2)}
                     </span>
                   </div>
 
-                  {cartState.items.some(
-                    (item) => item.type === "subscription"
-                  ) && (
-                    <div className="flex justify-between text-sm text-green-600">
-                      <span>Subscription Savings</span>
-                      <span>
-                        -₹
-                        {cartState.items
-                          .filter((item) => item.type === "subscription")
-                          .reduce(
-                            (sum, item) =>
-                              sum + item.price * 0.15 * item.quantity,
-                            0
-                          )
-                          .toFixed(2)}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="flex justify-between text-sm">
+<div className="flex justify-between text-sm">
                     <span className="text-gray-600 flex items-center">
                       {selectedShippingMethod === 'express' ? (
                         <Zap className="h-4 w-4 mr-1 text-yellow-500" />
@@ -877,10 +661,7 @@ const CheckoutPage: React.FC = () => {
                         {discountError && (
                           <p className="text-sm text-red-600">{discountError}</p>
                         )}
-                        <p className="text-xs text-gray-500">
-                          Try: WELCOME10, SAVE10, or FIRST10
-                        </p>
-                      </div>
+                                              </div>
                     ) : (
                       <div className="flex justify-between items-center">
                         <div className="flex items-center gap-2">
@@ -917,27 +698,23 @@ const CheckoutPage: React.FC = () => {
 
                 {/* Payment Button */}
                 <div className="mt-6">
-                  <PaymentOptions
-  amount={finalTotal}
-  customerInfo={{
-    name: `${formData.firstName} ${formData.lastName}`.trim(),
-    email: formData.email,
-    phone: formData.phone,
-  }}
-  orderDetails={{
-    description: `@once Coffee - ${cartState.items.length} items`,
-    receipt: `receipt_${Date.now()}`,
-  }}
-  onPaymentSuccess={handlePaymentSuccess}
-  onPaymentError={handlePaymentError}
-  disabled={!isFormValid}
-/>
+                  <PaymentButton
+                    amount={finalTotal}
+                    step={paymentStep}
+                    disabled={!isFormValid || !quote || !isValidPincode(formData.zipCode)}
+                    onClick={handlePay}
+                  />
                 </div>
 
-                {!isFormValid && (
+                {quoteResult.error ? (
+                  <p className="text-sm text-red-600 text-center mt-3" role="alert">{quoteResult.error}</p>
+                ) : !isFormValid ? (
                   <p className="text-sm text-gray-500 text-center mt-3">
                     Please fill in all required fields to proceed with payment
                   </p>
+                ) : null}
+                {paymentError && (
+                  <p className="text-sm text-red-600 text-center mt-3" role="alert">{paymentError}</p>
                 )}
 
                 {/* Shipping Details */}

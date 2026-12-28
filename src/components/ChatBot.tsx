@@ -87,13 +87,18 @@ const ChatBot: React.FC<ChatBotProps> = ({ isOpen, onClose }) => {
         );
       } else if (input.includes('price') || input.includes('cost') || input.includes('offer')) {
         addBotMessage(
-          "Our pricing is very affordable!\n\n• Most products: ₹199 each\n• Premium Espresso: ₹379\n• Free shipping on orders above ₹1000\n• Subscribe & Save 15% on every order\n• Special bulk discounts available\n\nWould you like to know about our subscription offers?",
+          "Our pricing is very affordable!\n\n• Most products: ₹199 each\n• Premium Espresso: ₹379\n• Free shipping on orders above ₹1000\n• Special bulk discounts available\n\nWould you like to know about our subscription offers?",
           ["Subscription Details", "Bulk Orders", "Current Offers"]
+        );
+      } else if (input.includes('payment') || input.includes('pay ') || input.includes('cod') || input.includes('cash')) {
+        addBotMessage(
+          "We accept secure online payment through Razorpay.\n\n• UPI (GPay, PhonePe, Paytm)\n• Credit and debit cards\n• Net banking\n• Wallets\n\nCash on delivery isn't available right now. Your order is confirmed by email as soon as the payment goes through.",
+          ["Shipping Info", "Track Order", "Contact Support"]
         );
       } else if (input.includes('shipping') || input.includes('delivery')) {
         addBotMessage(
-          "We offer fast and reliable delivery!\n\n• Standard Delivery: 3-5 business days\n• Express Delivery: 1-2 business days (₹50 extra)\n• Free shipping on orders above ₹1000\n• Cash on Delivery available (₹25 charges)\n• Pan-India delivery\n\nWe serve 50+ cities across India!",
-          ["Track Order", "Delivery Areas", "COD Information"]
+          "We offer fast and reliable delivery!\n\n• Standard Delivery: 3-5 business days\n• Express Delivery: 1-2 business days (₹50 extra)\n• Free shipping on orders above ₹1000\n• Secure online payment: UPI, cards, net banking, wallets\n• Pan-India delivery\n\nWe serve 50+ cities across India!",
+          ["Track Order", "Delivery Areas", "Payment Options"]
         );
       } else if (input.includes('health') || input.includes('benefit') || input.includes('sugar') || input.includes('gluten')) {
         addBotMessage(

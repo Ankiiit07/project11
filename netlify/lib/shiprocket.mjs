@@ -255,6 +255,7 @@ export function canAutoShip(order, now = Date.now()) {
   return (
     order.status === 'placed' &&
     !order.awbCode &&
+    !order.items?.some((i) => i.preOrder) && // pre-orders ship when stock arrives, by hand
     (order.shipment?.attempts || 0) < MAX_ATTEMPTS &&
     now - new Date(order.createdAt).getTime() < AUTO_SHIP_WINDOW_MS
   );

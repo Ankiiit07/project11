@@ -21,7 +21,7 @@ const CustomerServicePage: React.FC = () => {
     },
     {
       question: "What payment methods do you accept?",
-      answer: "We accept all major payment methods including UPI, Credit/Debit cards, Net Banking, and Cash on Delivery (COD) with a nominal ₹25 charge."
+      answer: "We accept UPI, credit/debit cards, net banking and wallets, all processed securely by Razorpay. Cash on delivery is not available at the moment."
     },
     {
       question: "How long does delivery take?",

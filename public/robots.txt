@@ -9,7 +9,6 @@ Disallow: /cart
 Disallow: /checkout
 Disallow: /orders
 Disallow: /thank-you
-Disallow: /razorpay-test
 Disallow: /.netlify/
 
 # AI crawlers and assistants, named so the welcome is explicit:
@@ -49,7 +48,6 @@ Disallow: /cart
 Disallow: /checkout
 Disallow: /orders
 Disallow: /thank-you
-Disallow: /razorpay-test
 Disallow: /.netlify/
 
 Sitemap: https://cafeatonce.com/sitemap.xml

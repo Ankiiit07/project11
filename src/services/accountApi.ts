@@ -95,18 +95,28 @@ export class ApiError extends Error {
   }
 }
 
-export interface NewOrderRequest {
+/** What checkout sends to start a payment. Prices are worked out on the server. */
+export interface CheckoutRequest {
+  items: { id: string; quantity: number; type: 'single' | 'subscription' }[];
+  discountCode?: string;
+  shippingMethod: string;
+  customer: Omit<OrderCustomer, 'country'> & { country?: string };
+}
+
+export interface StartedCheckout {
+  razorpayOrderId: string;
+  orderId: string;
+  amount: number; // paise
+  currency: 'INR';
+  keyId: string;
+  quote: { total: number };
+}
+
+/** Razorpay's signed proof of payment, returned to the browser by the payment window. */
+export interface PaymentProof {
   razorpay_order_id: string;
   razorpay_payment_id: string;
   razorpay_signature: string;
-  customer: OrderCustomer;
-  items: OrderItem[];
-  subtotal: number;
-  discount: number;
-  discountCode?: string;
-  shipping: number;
-  shippingMethod?: string;
-  tax: number;
 }
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -130,8 +140,11 @@ export const accountApi = {
   updateProfile: (update: Partial<Pick<User, 'name' | 'phone' | 'address'>>) =>
     call<{ profile: User }>('profile', { method: 'PUT', body: JSON.stringify(update) }).then((d) => d.profile),
 
-  createOrder: (order: NewOrderRequest) =>
-    call<{ order: Order }>('orders', { method: 'POST', body: JSON.stringify(order) }).then((d) => d.order),
+  startCheckout: (request: CheckoutRequest) =>
+    call<StartedCheckout>('create-order', { method: 'POST', body: JSON.stringify(request) }),
+
+  confirmPayment: (proof: PaymentProof) =>
+    call<{ order: Order }>('orders', { method: 'POST', body: JSON.stringify(proof) }).then((d) => d.order),
 
   listOrders: () => call<{ orders: Order[] }>('orders').then((d) => d.orders),
 

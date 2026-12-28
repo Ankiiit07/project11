@@ -49,6 +49,11 @@ const coll = (name) => (collections[name] ||= (() => {
       const cur = { sort: () => (out.sort((a, b) => b.createdAt - a.createdAt), cur), skip: (n) => (out = out.slice(n), cur), limit: (n) => (out = out.slice(0, n), cur), toArray: async () => structuredClone(out) };
       return cur;
     },
+    updateOne: async (f, u) => {
+      const d = docs.find((x) => matches(x, f));
+      if (d) Object.assign(d, u.$set);
+      return { matchedCount: d ? 1 : 0 };
+    },
     countDocuments: async (f) => docs.filter((d) => matches(d, f)).length,
     aggregate: (pipeline) => ({ toArray: async () => aggregate(docs, pipeline) }),
     findOneAndUpdate: async (f, u, o) => {
@@ -66,15 +71,43 @@ mock.module(new URL('../netlify/lib/db.mjs', import.meta.url).href, { namedExpor
 // ---- Firebase-like tokens signed with a local key, served through a mocked JWKS fetch ----
 process.env.FIREBASE_PROJECT_ID = 'cafe-test';
 process.env.RAZORPAY_SECRET = 'rzp_secret';
+process.env.RAZORPAY_KEY_ID = 'rzp_test_key';
+process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec';
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
 const realFetch = globalThis.fetch;
-globalThis.fetch = async (url, init) => String(url).includes('securetoken@system') ? new Response(JSON.stringify({ keys: [jwk] }), { headers: { 'content-type': 'application/json' } }) : realFetch(url, init);
+// ---- fake Razorpay and Resend ----
+const rzp = { next: null, orders: {}, payments: {}, captured: [], emails: [] };
+const json = (d, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'content-type': 'application/json' } });
+globalThis.fetch = async (url, init = {}) => {
+  const u = String(url);
+  if (u.includes('securetoken@system')) return json({ keys: [jwk] });
+  if (u.includes('api.resend.com')) {
+    rzp.emails.push({ key: init.headers['Idempotency-Key'], ...JSON.parse(init.body) });
+    return json({ id: 'em' });
+  }
+  if (u === 'https://api.razorpay.com/v1/orders') {
+    const body = JSON.parse(init.body);
+    const id = rzp.next || `order_${Object.keys(rzp.orders).length + 1}`;
+    rzp.orders[id] = body;
+    return json({ id, amount: body.amount, receipt: body.receipt });
+  }
+  const capture = u.match(/\/v1\/payments\/([^/]+)\/capture$/);
+  if (capture) {
+    rzp.captured.push(capture[1]);
+    return json({ ...rzp.payments[capture[1]], status: 'captured' });
+  }
+  const pay = u.match(/\/v1\/payments\/([^/]+)$/);
+  if (pay) return rzp.payments[pay[1]] ? json(rzp.payments[pay[1]]) : json({ error: { description: 'not found' } }, 404);
+  return realFetch(url, init);
+};
 const token = (sub, email, verified, aud = 'cafe-test') => new SignJWT({ email, email_verified: verified })
   .setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setSubject(sub).setIssuer(`https://securetoken.google.com/${aud}`)
   .setAudience(aud).setIssuedAt().setExpirationTime('1h').sign(privateKey);
 
 const { handler: orders } = await import('../netlify/functions/orders.mjs');
+const { handler: createOrder } = await import('../netlify/functions/create-order.mjs');
+const { handler: webhook } = await import('../netlify/functions/razorpay-webhook.mjs');
 const { handler: profile } = await import('../netlify/functions/profile.mjs');
 const { handler: adminOrders, startOfDayIST } = await import('../netlify/functions/admin-orders.mjs');
 const { handler: reviews, displayName } = await import('../netlify/functions/reviews.mjs');
@@ -83,32 +116,42 @@ const call = async (h, method, { body, tok, qs } = {}) => {
   return { status: r.statusCode, ...JSON.parse(r.body) };
 };
 const sig = (o, p) => crypto.createHmac('sha256', 'rzp_secret').update(`${o}|${p}`).digest('hex');
-const order = (p, email, extra = {}) => ({
-  razorpay_order_id: 'order_' + p, razorpay_payment_id: p, razorpay_signature: sig('order_' + p, p),
-  customer: { firstName: 'Asha', lastName: 'K', email, phone: '9999999999', address: '1 MG Rd', city: 'Mumbai', state: 'MH', zipCode: '400001' },
-  items: [{ id: 'latte', name: 'Latte', quantity: 2, price: 199 }], subtotal: 398, discount: 39.8, shipping: 50, tax: 0, ...extra,
+const customer = (email) => ({ firstName: 'Asha', lastName: 'K', email, phone: '+91 99999 99999', address: '1 MG Rd', city: 'Mumbai', state: 'MH', zipCode: '400001' });
+const cart = (email, extra = {}) => ({
+  items: [{ id: 'latte-concentrate', quantity: 2, type: 'single' }], discountCode: 'save10', shippingMethod: 'standard', customer: customer(email), ...extra,
 });
+/** Starts a checkout, then "pays" it: Razorpay order order_<p>, payment p. Returns the confirm response. */
+async function place(p, email, { tok, extra, payment = {} } = {}) {
+  rzp.next = 'order_' + p;
+  const started = await call(createOrder, 'POST', { tok, body: cart(email, extra) });
+  assert.equal(started.status, 201, JSON.stringify(started));
+  rzp.payments[p] = { id: p, order_id: started.razorpayOrderId, amount: started.amount, status: 'captured', ...payment };
+  const proof = { razorpay_order_id: started.razorpayOrderId, razorpay_payment_id: p, razorpay_signature: sig(started.razorpayOrderId, p) };
+  return { started, proof, ...(await call(orders, 'POST', { tok, body: proof })) };
+}
 
 test('rejects an order without a valid Razorpay signature', async () => {
-  const r = await call(orders, 'POST', { body: { ...order('pay_x', 'a@x.com'), razorpay_signature: 'forged' } });
+  const r = await call(orders, 'POST', { body: { razorpay_order_id: 'order_x', razorpay_payment_id: 'pay_x', razorpay_signature: 'forged' } });
   assert.equal(r.status, 403);
 });
 
 test('guest order is saved; retrying the same payment returns the same order', async () => {
-  const a = await call(orders, 'POST', { body: order('pay_guest', 'Guest@X.com') });
+  const a = await place('pay_guest', 'Guest@X.com');
   assert.equal(a.status, 201);
   assert.match(a.order.id, /^CAO-\d{8}-[0-9A-F]{6}$/);
-  assert.equal(a.order.total, 408.2);
+  assert.equal(a.order.total, 418.2); // 2 × ₹199 − 10% + ₹60 shipping
   assert.equal(a.order.customer.email, 'guest@x.com');
+  assert.equal(a.order.customer.phone, '9999999999');
+  assert.equal(a.order.customer.address, '1 MG Rd');
   assert.equal(a.order.userId, undefined);
-  const b = await call(orders, 'POST', { body: order('pay_guest', 'guest@x.com') });
+  const b = await call(orders, 'POST', { body: a.proof });
   assert.equal(b.status, 200);
   assert.equal(b.order.id, a.order.id);
 });
 
 test('signed-in order is linked to the account, not to a userId in the body', async () => {
   const t = await token('uid-asha', 'asha@x.com', false);
-  const r = await call(orders, 'POST', { tok: t, body: order('pay_asha', 'asha@x.com', { userId: 'someone-else' }) });
+  const r = await place('pay_asha', 'asha@x.com', { tok: t, extra: { userId: 'someone-else' } });
   assert.equal(r.status, 201);
   assert.equal(coll('orders').docs.find((d) => d.id === r.order.id).userId, 'uid-asha');
 });
@@ -168,7 +211,7 @@ test('admin: lists every customer\'s orders with summary, filters and search', a
   assert.equal(all.summary.totalOrders, 2);
   assert.equal(all.summary.counts.placed, 2);
   assert.equal(all.summary.todayOrders, 2);
-  assert.equal(all.summary.revenue, 816.4);
+  assert.equal(all.summary.revenue, 836.4);
   const byEmail = await call(adminOrders, 'GET', { tok: t, qs: { q: 'GUEST@' } });
   assert.deepEqual(byEmail.orders.map((o) => o.customer.email), ['guest@x.com']);
   const regexy = await call(adminOrders, 'GET', { tok: t, qs: { q: '.*' } });
@@ -203,12 +246,12 @@ test('startOfDayIST is midnight in India', () => {
 test('reviews: only buyers can review; one review per customer per product', async () => {
   const asha = await token('uid-asha', 'asha@x.com', false); // bought 2x latte (pay_asha)
   const stranger = await token('uid-new', 'new@x.com', true);
-  const body = { productId: 'latte', rating: 5, title: 'Great', text: 'Smooth and quick, perfect for the office.' };
+  const body = { productId: 'latte-concentrate', rating: 5, title: 'Great', text: 'Smooth and quick, perfect for the office.' };
 
   assert.equal((await call(reviews, 'POST', { body })).status, 401);
   const denied = await call(reviews, 'POST', { tok: stranger, body });
   assert.equal(denied.status, 403);
-  assert.equal((await call(reviews, 'POST', { tok: asha, body: { ...body, productId: 'mocha' } })).status, 403);
+  assert.equal((await call(reviews, 'POST', { tok: asha, body: { ...body, productId: 'mocha-flavored' } })).status, 403);
   assert.equal((await call(reviews, 'POST', { tok: asha, body: { ...body, rating: 6 } })).status, 400);
   assert.equal((await call(reviews, 'POST', { tok: asha, body: { ...body, text: 'ok' } })).status, 400);
 
@@ -218,7 +261,7 @@ test('reviews: only buyers can review; one review per customer per product', asy
   assert.equal(first.review.name, 'Asha K.'); // from the saved profile name "Asha K"
   const edited = await call(reviews, 'POST', { tok: asha, body: { ...body, rating: 4 } });
   assert.equal(edited.review.id, first.review.id);
-  assert.equal(coll('reviews').docs.filter((d) => d.productId === 'latte').length, 1);
+  assert.equal(coll('reviews').docs.filter((d) => d.productId === 'latte-concentrate').length, 1);
 
   // the guest who later verified their email can review what they bought as a guest
   const guest = await token('uid-g', 'guest@x.com', true);
@@ -226,7 +269,7 @@ test('reviews: only buyers can review; one review per customer per product', asy
 });
 
 test('reviews: public list and summary; no account details leak', async () => {
-  const pub = await call(reviews, 'GET', { qs: { productId: 'latte' } });
+  const pub = await call(reviews, 'GET', { qs: { productId: 'latte-concentrate' } });
   assert.equal(pub.reviews.length, 2);
   assert.deepEqual(pub.summary, { count: 2, average: 3.5 });
   assert.equal(pub.canReview, undefined);
@@ -240,12 +283,12 @@ test('reviews: public list and summary; no account details leak', async () => {
   assert.deepEqual(recent.summary, { count: 2, average: 3.5 });
   assert.equal(recent.reviews[0].uid, undefined);
   const all = await call(reviews, 'GET', { qs: { summary: '1' } });
-  assert.deepEqual(all.summary, { latte: { count: 2, average: 3.5 } });
+  assert.deepEqual(all.summary, { 'latte-concentrate': { count: 2, average: 3.5 } });
 
-  const mine = await call(reviews, 'GET', { qs: { productId: 'latte' }, tok: await token('uid-asha', 'asha@x.com', false) });
+  const mine = await call(reviews, 'GET', { qs: { productId: 'latte-concentrate' }, tok: await token('uid-asha', 'asha@x.com', false) });
   assert.equal(mine.canReview, true);
   assert.equal(mine.mine.rating, 4);
-  const other = await call(reviews, 'GET', { qs: { productId: 'latte' }, tok: await token('uid-new', 'new@x.com', true) });
+  const other = await call(reviews, 'GET', { qs: { productId: 'latte-concentrate' }, tok: await token('uid-new', 'new@x.com', true) });
   assert.equal(other.canReview, false);
   assert.equal(other.mine, null);
 });
@@ -256,23 +299,23 @@ test('reviews: admins can hide and show; hidden reviews stay hidden when edited'
   const id = coll('reviews').docs.find((d) => d.uid === 'uid-asha').id;
   assert.equal((await call(reviews, 'POST', { tok: asha, body: { action: 'hide', id } })).status, 403);
   assert.equal((await call(reviews, 'POST', { tok: owner, body: { action: 'hide', id } })).review.status, 'hidden');
-  assert.deepEqual((await call(reviews, 'GET', { qs: { productId: 'latte' } })).summary, { count: 1, average: 3 });
-  const publicView = await call(reviews, 'GET', { qs: { productId: 'latte' } });
+  assert.deepEqual((await call(reviews, 'GET', { qs: { productId: 'latte-concentrate' } })).summary, { count: 1, average: 3 });
+  const publicView = await call(reviews, 'GET', { qs: { productId: 'latte-concentrate' } });
   assert.equal(publicView.reviews.some((r) => r.id === id), false);
-  const adminView = await call(reviews, 'GET', { qs: { productId: 'latte' }, tok: owner });
+  const adminView = await call(reviews, 'GET', { qs: { productId: 'latte-concentrate' }, tok: owner });
   assert.equal(adminView.reviews.find((r) => r.id === id).status, 'hidden');
-  await call(reviews, 'POST', { tok: asha, body: { productId: 'latte', rating: 5, text: 'Editing my review again.' } });
+  await call(reviews, 'POST', { tok: asha, body: { productId: 'latte-concentrate', rating: 5, text: 'Editing my review again.' } });
   assert.equal(coll('reviews').docs.find((d) => d.id === id).status, 'hidden');
   assert.equal((await call(reviews, 'POST', { tok: owner, body: { action: 'show', id } })).review.status, 'published');
-  assert.equal((await call(reviews, 'GET', { qs: { productId: 'latte' } })).summary.count, 2);
+  assert.equal((await call(reviews, 'GET', { qs: { productId: 'latte-concentrate' } })).summary.count, 2);
 });
 
 test('reviews: cancelled orders do not count as a purchase', async () => {
   const owner = await token('uid-owner', 'owner@cafe.com', true);
   const t = await token('uid-c', 'cancel@x.com', false);
-  const placed = await call(orders, 'POST', { tok: t, body: order('pay_cancel', 'cancel@x.com', { items: [{ id: 'mocha', name: 'Mocha', quantity: 1, price: 199 }] }) });
+  const placed = await place('pay_cancel', 'cancel@x.com', { tok: t, extra: { items: [{ id: 'mocha-flavored', quantity: 1 }] } });
   await call(adminOrders, 'POST', { tok: owner, body: { id: placed.order.id, status: 'cancelled' } });
-  assert.equal((await call(reviews, 'POST', { tok: t, body: { productId: 'mocha', rating: 5, text: 'Should not be allowed.' } })).status, 403);
+  assert.equal((await call(reviews, 'POST', { tok: t, body: { productId: 'mocha-flavored', rating: 5, text: 'Should not be allowed.' } })).status, 403);
 });
 
 test('displayName shortens names for privacy', () => {
@@ -285,4 +328,125 @@ test('displayName shortens names for privacy', () => {
 test('profile marks admins', async () => {
   const p = await call(profile, 'GET', { tok: await token('uid-owner', 'owner@cafe.com', true) });
   assert.equal(p.profile.role, 'admin');
+});
+
+// ---- payments: server pricing, confirmation, webhook ----
+const { priceCart } = await import('../src/utils/pricing.ts');
+
+test('pricing: catalogue prices, discount codes, shipping rules', () => {
+  const at = (items, opts = {}) => priceCart(items, { pincode: '560001', ...opts });
+  const two = [{ id: 'latte-concentrate', quantity: 2 }];
+  assert.equal(at(two).total, 458); // ₹398 + ₹60 standard
+  assert.equal(at(two, { discountCode: ' welcome10 ' }).discount, 39.8);
+  assert.equal(at(two, { discountCode: 'FREE100' }).discount, 0); // unknown code ignored
+  assert.equal(at(two, { shippingMethod: 'express' }).shippingMethod, 'standard'); // express is Mumbai-only
+  assert.equal(at(two, { shippingMethod: 'express', pincode: '400001' }).shipping, 99);
+  assert.equal(at([{ id: 'latte-concentrate', quantity: 6 }]).shipping, 0); // ₹1194 → free shipping
+  assert.throws(() => at([]), /cart is empty/);
+  assert.throws(() => at([{ id: 'nope', quantity: 1 }]), /no longer available/);
+  assert.throws(() => at([{ id: 'latte-concentrate', quantity: 0 }]), /between 1 and 50/);
+  assert.throws(() => at(two, { pincode: '12345' }), /PIN code/);
+});
+
+test('create-order: the server sets the price, whatever the browser sends', async () => {
+  rzp.next = 'order_tamper';
+  const r = await call(createOrder, 'POST', {
+    body: cart('t@x.com', { items: [{ id: 'latte-concentrate', quantity: 2, price: 1 }], total: 1, amount: 100 }),
+  });
+  assert.equal(r.status, 201);
+  assert.equal(r.amount, 41820);
+  assert.equal(rzp.orders.order_tamper.amount, 41820);
+  assert.equal(r.keyId, 'rzp_test_key');
+  const saved = coll('checkouts').docs.find((d) => d.razorpayOrderId === 'order_tamper');
+  assert.equal(saved.quote.items[0].price, 199);
+  assert.equal(saved.customer.address, '1 MG Rd');
+  assert.equal(rzp.orders.order_tamper.receipt, saved.orderId);
+});
+
+test('create-order: rejects bad details before talking to Razorpay', async () => {
+  const before = Object.keys(rzp.orders).length;
+  const bad = async (extra, re) => {
+    const r = await call(createOrder, 'POST', { body: cart('b@x.com', extra) });
+    assert.equal(r.status, 400);
+    assert.match(r.error, re);
+  };
+  await bad({ customer: { ...customer('b@x.com'), phone: '12345' } }, /mobile number/);
+  await bad({ customer: customer('not-an-email') }, /email/);
+  await bad({ customer: { ...customer('b@x.com'), zipCode: '000' } }, /PIN code/);
+  await bad({ customer: { ...customer('b@x.com'), city: '' } }, /city/);
+  await bad({ items: [{ id: 'ghost', quantity: 1 }] }, /no longer available/);
+  await bad({ items: [] }, /cart is empty/);
+  assert.equal(Object.keys(rzp.orders).length, before);
+});
+
+test('confirm: wrong amount, wrong order, failed payment and unknown checkout are refused', async () => {
+  assert.equal((await place('pay_short', 's@x.com', { payment: { amount: 100 } })).status, 409);
+  assert.equal((await place('pay_other', 'o2@x.com', { payment: { order_id: 'order_someone_else' } })).status, 403);
+  assert.equal((await place('pay_failed', 'f@x.com', { payment: { status: 'failed' } })).status, 409);
+  const unknown = await call(orders, 'POST', { body: { razorpay_order_id: 'order_ghost', razorpay_payment_id: 'pay_g', razorpay_signature: sig('order_ghost', 'pay_g') } });
+  assert.equal(unknown.status, 404);
+  for (const p of ['pay_short', 'pay_other', 'pay_failed']) {
+    assert.equal(coll('orders').docs.some((d) => d.payment.paymentId === p), false);
+  }
+});
+
+test('confirm: an authorized payment is captured; emails go out once with idempotency keys', async () => {
+  process.env.RESEND_API_KEY = 'test';
+  process.env.ADMIN_ORDER_EMAIL = 'orders@cafe.com';
+  rzp.emails.length = 0;
+  try {
+    const r = await place('pay_auth', 'cap@x.com', { payment: { status: 'authorized' } });
+    assert.equal(r.status, 201);
+    assert.deepEqual(rzp.captured, ['pay_auth']);
+    assert.equal(r.order.payment.status, 'captured');
+    assert.deepEqual(rzp.emails.map((e) => e.key).sort(), [`admin-new-order/${r.order.id}`, `order-confirmation/${r.order.id}`]);
+    assert.deepEqual(rzp.emails.find((e) => e.key.startsWith('order-')).to, ['cap@x.com']);
+    assert.match(rzp.emails.find((e) => e.key.startsWith('admin-')).text, /1 MG Rd/);
+
+    // retrying the confirmation sends nothing new
+    assert.equal((await call(orders, 'POST', { body: r.proof })).status, 200);
+    assert.equal(rzp.emails.length, 2);
+  } finally {
+    delete process.env.RESEND_API_KEY;
+    delete process.env.ADMIN_ORDER_EMAIL;
+  }
+});
+
+const hook = (payload, secret = 'whsec') => {
+  const body = JSON.stringify(payload);
+  return webhook({
+    httpMethod: 'POST',
+    body,
+    headers: { 'X-Razorpay-Signature': crypto.createHmac('sha256', secret).update(body).digest('hex') },
+  });
+};
+
+test('webhook: saves the order when the customer closed the tab, and only once', async () => {
+  rzp.next = 'order_tabclosed';
+  const t = await token('uid-tab', 'tab@x.com', true);
+  const started = await call(createOrder, 'POST', { tok: t, body: cart('tab@x.com') });
+  const payment = { id: 'pay_tab', order_id: started.razorpayOrderId, amount: started.amount, status: 'captured' };
+  const event = { event: 'payment.captured', payload: { payment: { entity: payment } } };
+
+  assert.equal((await hook(event, 'wrong')).statusCode, 401);
+
+  const first = await hook(event);
+  assert.equal(first.statusCode, 200);
+  assert.equal(JSON.parse(first.body).created, true);
+  const saved = coll('orders').docs.find((d) => d.payment.paymentId === 'pay_tab');
+  assert.equal(saved.id, started.orderId);
+  assert.equal(saved.userId, 'uid-tab');
+  assert.equal(saved.total, 418.2);
+
+  // Razorpay retries, then the browser also confirms: still one order
+  assert.equal(JSON.parse((await hook({ ...event, event: 'order.paid' })).body).created, false);
+  rzp.payments.pay_tab = payment;
+  const late = await call(orders, 'POST', { body: { razorpay_order_id: started.razorpayOrderId, razorpay_payment_id: 'pay_tab', razorpay_signature: sig(started.razorpayOrderId, 'pay_tab') } });
+  assert.equal(late.status, 200);
+  assert.equal(late.order.id, started.orderId);
+  assert.equal(coll('orders').docs.filter((d) => d.payment.paymentId === 'pay_tab').length, 1);
+
+  // events we don't handle, and payments we never started, are acknowledged without saving
+  assert.match((await hook({ event: 'refund.created', payload: {} })).body, /ignored/);
+  assert.match((await hook({ event: 'payment.captured', payload: { payment: { entity: { id: 'p', order_id: 'order_unknown', amount: 1 } } } })).body, /unknown order/);
 });

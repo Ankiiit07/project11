@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { useUser } from "../context/UserContext";
-import { accountApi, type NewOrderRequest, type Order } from "../services/accountApi";
+import { accountApi, type Order } from "../services/accountApi";
 
 export type { Order } from "../services/accountApi";
 
@@ -9,7 +9,6 @@ interface UseOrdersReturn {
   orders: Order[];
   loading: boolean;
   error: string | null;
-  createOrder: (order: NewOrderRequest) => Promise<Order>;
   refreshOrders: () => void;
 }
 
@@ -41,10 +40,5 @@ export const useOrders = (): UseOrdersReturn => {
     loadOrders();
   }, [loadOrders]);
 
-  const createOrder = useCallback(async (order: NewOrderRequest) => {
-    setError(null);
-    return accountApi.createOrder(order);
-  }, []);
-
-  return { orders, loading, error, createOrder, refreshOrders: loadOrders };
+  return { orders, loading, error, refreshOrders: loadOrders };
 };

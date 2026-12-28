@@ -164,6 +164,7 @@ test('canAutoShip only picks fresh, unshipped orders under the retry limit', () 
   assert.equal(lib.canAutoShip(order({ awbCode: 'X' }), now), false);
   assert.equal(lib.canAutoShip(order({ status: 'cancelled' }), now), false);
   assert.equal(lib.canAutoShip(order({ shipment: { attempts: 3 } }), now), false);
+  assert.equal(lib.canAutoShip(order({ items: [{ id: 'x', name: 'X', quantity: 1, price: 1, preOrder: true }] }), now), false);
 });
 
 test('statusFromTracking moves orders forward and ignores returns', () => {
