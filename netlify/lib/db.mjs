@@ -58,6 +58,13 @@ export function describeDbError(err) {
   if (/bad auth|Authentication failed|auth.*failed/i.test(m)) return 'wrong database username or password in MONGODB_URI';
   if (/ENOTFOUND|querySrv|EREFUSED|getaddrinfo/i.test(m)) return 'cluster address not found: the cluster was deleted or MONGODB_URI is wrong';
   if (/whitelist|not allowed|IP address/i.test(m)) return 'Atlas Network Access does not allow Netlify (add 0.0.0.0/0)';
-  if (/timed out|Server selection|ETIMEDOUT|ECONNRESET/i.test(m)) return 'timed out: the cluster is paused, or Atlas Network Access blocks Netlify';
-  return err?.name || 'unknown database error';
+  if (/closed|ECONNREFUSED|ECONNRESET|tlsv1 alert|SSL routines|socket hang up/i.test(m)) return 'Atlas refused the connection: Network Access does not allow 0.0.0.0/0, or the cluster is paused';
+  if (/timed out|ETIMEDOUT/i.test(m)) return 'timed out: the cluster is paused, or Atlas Network Access blocks Netlify';
+  // Anything else: the error text with addresses and credentials taken out.
+  const safe = String(err?.message || '')
+    .replace(/mongodb(\+srv)?:\/\/\S+/gi, '<uri>')
+    .replace(/[\w.-]+\.mongodb\.net(:\d+)?/gi, '<host>')
+    .replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '<ip>')
+    .slice(0, 160);
+  return `${err?.name || 'Error'}${safe ? `: ${safe}` : ''}`;
 }

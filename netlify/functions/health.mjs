@@ -6,9 +6,11 @@
 
 import { getDb, describeDbError } from '../lib/db.mjs';
 import { reply } from '../lib/http.mjs';
+import { checkRazorpayKeys } from '../lib/razorpay.mjs';
 
 export const handler = async () => {
   const started = Date.now();
+  const razorpayCheck = checkRazorpayKeys();
   let database;
   try {
     const db = await getDb();
@@ -18,9 +20,11 @@ export const handler = async () => {
     database = { ok: false, ms: Date.now() - started, reason: describeDbError(err) };
   }
   const set = (...names) => names.some((n) => Boolean(process.env[n]));
-  return reply(database.ok ? 200 : 503, {
-    success: database.ok,
+  const razorpay = await razorpayCheck;
+  return reply(database.ok && razorpay.ok ? 200 : 503, {
+    success: database.ok && razorpay.ok,
     database,
+    razorpay,
     configured: {
       razorpayKeyId: set('RAZORPAY_KEY_ID', 'VITE_RAZORPAY_KEY_ID'),
       razorpaySecret: set('RAZORPAY_SECRET'),
